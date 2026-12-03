@@ -1,3 +1,100 @@
+# Week 1 – System Design and Environment Setup
+
+## 1. Selected Audio Application & Main DSP Functions
+
+### Selected Application: Real-Time Audio Equalizer
+The chosen application is a **real-time audio equalizer** that captures live sound from a digital MEMS microphone, adjusts frequency bands (low/bass, mid, and high)using digital filters and band gains, and outputs the equalized audio continuously[cite: 1, 2].
+
+### Main DSP Functions Required
+* **Sample Format & Channel Conditioning:** Extracting valid PCM audio samples from incoming I²S DMA buffers and converting bit depths/channel layouts cleanly without overflow[cite: 2, 3].
+* **Digital Filtering (Band Splitting / Shaping):** Implementing digital filters—such as biquad peaking/shelving filters or low-pass/band-pass/high-pass filter stages—to isolate and shape bass, midrange, and treble frequencies[cite: 2].
+* **Band Gain Control & Summing:** Applying configurable gain factors to each frequency band and summing the weighted signals into a single output stream[cite: 2].
+* **Saturation / Clipping Protection:** Limiting output sample amplitudes to prevent harsh digital wrap-around or distortion when multiple bands are boosted[cite: 2].
+* **Real-Time Block / Ring Buffering:** Managing DMA input/output buffers continuously so DSP calculations finish within the sampling block period without underruns or overruns[cite: 2].
+
+---
+
+## 2. System Design
+
+### Hardware Components
+* **Microcontroller:** **ESP32** (dual-core Xtensa LX6 up to 240 MHz, built-in hardware I²S peripherals with DMA, UART/USB serial, and GPIO)[cite: 2, 3].
+* **Microphone:** **I²S Digital MEMS Microphone** (e.g., **INMP441**, 3.3V supply, outputting digital audio over I²S)[cite: 2, 3].
+* **DAC / Amplifier:** **MAX98357A** I²S Class-D mono audio amplifier (receives digital I²S audio and drives a speaker directly)[cite: 2, 3].
+* **Speaker:** Small **4 Ω / 8 Ω** loudspeaker connected to `SPK+` and `SPK−` on the MAX98357A[cite: 2, 3].
+
+### System Block Diagram & Audio Signal Flow
+
+```text
++--------------------+         I2S (SCK, WS, SD)         +-------------------------+
+|   MEMS Microphone  | --------------------------------> |                         |
+|     (INMP441)      |      Digital Audio Samples        |          ESP32          |
++--------------------+                                   |                         |
+                                                         |  DMA RX -> DSP Buffer   |
++--------------------+                                   |   -> Equalizer DSP      |
+|  Onboard / External|                                   |      (Filters & Gain)   |
+|     LED (GPIO)     | <---- GPIO Blink / Status ----  |   -> DSP Buffer -> DMA  |
++--------------------+                                   |                         |
+                                                         +------------+------------+
++--------------------+         SPK+ / SPK-               +------------+------------+
+|      Speaker       | <-------------------------------- |       MAX98357A         |
+|     (4 ohm / 8 ohm) |      Amplified Analog Signal      | (I2S DAC + Class-D Amp) |
++--------------------+                                   +-------------------------+
+```
+
+### Hardware Interfaces & Microcontroller Resources
+
+| Interface / Resource | ESP32 Allocation | Connected Component & Purpose |
+| :--- | :--- | :--- |
+| **I²S Bus (RX & TX)** | Shared `BCLK` (`GPIO 26`) & `WS`/`LRC` (`GPIO 25`), `DIN` (`GPIO 33`), `DOUT` (`GPIO 22`) | Captures digital audio from the microphone and transmits processed samples to the MAX98357A[cite: 2, 3]. |
+| **DMA Controller** | ESP32 I²S DMA descriptors/buffers | Transfers audio blocks asynchronously between hardware I²S and RAM while the CPU runs DSP[cite: 2, 3]. |
+| **GPIO** | Built-in LED pin (e.g., `GPIO 2`) + control/status pins | Drives the LED verification test and board status indicators[cite: 1, 2]. |
+| **UART / USB Serial** | USB-to-UART bridge (`115200` baud for logs/debug) | Handles sketch flashing, serial monitor diagnostics, and test output[cite: 1, 3]. |
+| **CPU & SRAM** | Dual-core CPU + internal SRAM | Runs audio buffering, equalizer filter math, and gain calculations in real time[cite: 2]. |
+| **Power Rails** | `3V3` (Mic), `5V`/`VIN` (MAX98357A), common `GND` | Supplies regulated 3.3V to the MEMS mic and power to the Class-D amplifier stage[cite: 3]. |
+
+---
+
+## 4. Microcontroller Verification (LED Blinking Program)
+
+### Blink Sketch (`led_blink.ino`)
+```cpp
+// Use LED_BUILTIN if defined by the board package, or set to GPIO 2 for standard ESP32 dev boards
+#ifndef LED_BUILTIN
+  #define LED_BUILTIN 2
+#endif
+
+const unsigned long blinkIntervalMs = 500;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  Serial.println("ESP32 LED verification started.");
+}
+
+void loop() {
+  digitalWrite(LED_BUILTIN, HIGH);
+  Serial.println("LED ON");
+  delay(blinkIntervalMs);
+
+  digitalWrite(LED_BUILTIN, LOW);
+  Serial.println("LED OFF");
+  delay(blinkIntervalMs);
+}
+```
+
+### Verification & Demonstration
+1. Selected **ESP32 Dev Module** and the active **COM port** in the Arduino IDE[cite: 3].
+2. Compiled and uploaded `led_blink.ino` to the ESP32[cite: 1, 3].
+3. Confirmed that the onboard/test LED toggles on and off every `500 ms` and that `"LED ON"` / `"LED OFF"` messages appear in the Serial Monitor at `115200` baud.
+
+<!-- Add your LED blink photo/video clip or screenshot below -->
+<!-- ![ESP32 LED Blink Test](images/week1_led_blink.png) -->
+
+
+
+
+
+
 # Week 2 – Audio Acquisition and Playback
 
 ## Overview
