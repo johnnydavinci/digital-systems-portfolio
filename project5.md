@@ -54,7 +54,7 @@ The chosen application is a **real-time audio equalizer** that captures live sou
 
 ---
 
-## 4. Microcontroller Verification (LED Blinking Program)
+## 3. Microcontroller Verification (LED Blinking Program)
 
 ### Blink Sketch (`led_blink.ino`)
 ```cpp
@@ -81,18 +81,12 @@ void loop() {
   delay(blinkIntervalMs);
 }
 ```
+## Week 1 – Hardware Focus & Setup Summary
+During Week 1, work focused primarily on the hardware side of the ESP32 audio system—including hardware preparation, soldering, and completing the physical hardware setup and initial verification.
 
-### Verification & Demonstration
-1. Selected **ESP32 Dev Module** and the active **COM port** in the Arduino IDE[cite: 3].
-2. Compiled and uploaded `led_blink.ino` to the ESP32[cite: 1, 3].
-3. Confirmed that the onboard/test LED toggles on and off every `500 ms` and that `"LED ON"` / `"LED OFF"` messages appear in the Serial Monitor at `115200` baud.
+Hardware & Soldering: Prepared and soldered connections for the audio hardware components (such as the I²S microphone, amplifier/speaker hardware, and header/pin connections) for reliable circuit assembly.
 
-<!-- Add your LED blink photo/video clip or screenshot below -->
-<!-- ![ESP32 LED Blink Test](images/week1_led_blink.png) -->
-
-
-
-
+Hardware Setup Completed: Completed the physical hardware wiring and bench setup for the ESP32 and audio peripherals, establishing a clean foundation for I²S audio bring-up and testing.
 
 
 # Week 2 – Audio Acquisition and Playback
@@ -102,7 +96,7 @@ This week focused on building a real-time I²S audio acquisition and playback pi
 
 ---
 
-## Hardware Wiring & Pin Configuration
+## 1. Hardware Wiring & Pin Configuration
 
 Both the INMP441 microphone and MAX98357A amplifier share the ESP32 bit clock (`BCLK`/`SCK`) and word select (`WS`/`LRC`) lines, while using separate serial data pins for full-duplex operation:
 
