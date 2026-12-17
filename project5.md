@@ -338,3 +338,153 @@ finally:
 <!-- Add screenshots below before committing -->
 <!-- ![Serial Monitor Mic Test](images/mic_serial_monitor.png) -->
 <!-- ![PC Speaker Bridge Running](images/pc_speaker_cmd.png) -->
+
+
+---
+
+## Week 3 – Bass Equalizer (Digital Filtering)
+
+**Source code:** [bass_eq.ino](source/project5/bass_eq.ino) · [record.py](source/project5/record.py)
+
+### 1. What the system does
+
+The ESP32 takes live sound from an INMP441 microphone, removes power-line hum, and changes only the **bass** (below about 200 Hz) with a knob. The knob goes from **−12 dB (bass cut)** to **+12 dB (bass boost)**, and the middle position is flat (0 dB). The result goes to the MAX98357A amplifier, and it can also be streamed to a PC to plot or record.
+
+```
+INMP441 mic ──I²S0──► ESP32 ──I²S1──► MAX98357A ──► speaker
+                        │
+   Knob (GPIO 34) ──ADC─┘ ──USB──► PC (Serial Plotter or record.py → WAV files)
+```
+
+### 2. Wiring
+
+| Part | Pin | ESP32 |
+|---|---|---|
+| INMP441 | VDD / GND | 3V3 / GND |
+| | L/R | GND (mic sends on the left slot) |
+| | SCK / WS / SD | GPIO 14 / 13 / 32 |
+| MAX98357A | VIN / GND | 5V / GND |
+| | BCLK / LRC / DIN | GPIO 26 / 25 / 22 |
+| Potentiometer 10 kΩ | outer pins | 3V3 and GND |
+| | wiper (middle) | GPIO 34 (ADC1) |
+
+The mic and the amp each use their **own I²S port** (I2S0 for input, I2S1 for output).
+
+### 3. Settings at the top of the code
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `SAMPLE_RATE` | 16000 | fs = 16 kHz, so audio up to 8 kHz (Nyquist) |
+| `BLOCK_SIZE` | 128 | Samples per block: 128 ÷ 16,000 = **8 ms** per block |
+| `BASS_FC` | 200 Hz | Corner frequency of the bass shelf |
+| `MAX_GAIN_DB` | 12 | Knob range: −12 to +12 dB |
+| `VOLUME` | 2.0 | Output gain (the mic signal is quiet) |
+| `HUM_FREQ`, `HUM_NOTCHES` | 60 Hz, 10 | Removes hum at 60, 120, … 600 Hz |
+| `RECORD_MODE` | 0 or 1 | 0 = Serial Plotter, 1 = stream audio to the PC |
+
+### 4. Buffers (stored in SRAM)
+
+| Buffer | Size | Purpose |
+|---|---|---|
+| `inBuf[128]` | 128 × 4 B = 512 B | One block of 32-bit mic samples (mono) |
+| `outBuf[256]` | 128 × 2 × 4 B = 1024 B | Output block, left + right |
+| `recBuf[256]` | 128 × 2 × 2 B = 512 B | 16-bit original + EQ samples sent to the PC |
+
+* Each block is 8 ms of audio, so the ESP32 must finish processing it **within 8 ms**.
+* 16,000 ÷ 128 = **125 blocks per second**.
+
+### 5. I²S and DMA – `setupI2S()`
+
+* Creates an I²S channel in **master** mode, so the ESP32 makes the clocks (BCLK and WS).
+* `dma_desc_num = 4` and `dma_frame_num = 128`: the driver uses **4 DMA buffers of 128 samples**. DMA moves the samples between I²S and RAM **without the CPU**, so the CPU is free to run the filters.
+* **Mic:** 32-bit, mono, **left slot**, because the L/R pin is tied to GND.
+* **Amp:** 32-bit, stereo, so the same sample is sent to both left and right.
+* Bit clock: BCLK = fs × bits × slots = 16,000 × 32 × 2 = **1.024 MHz**.
+
+### 6. The biquad filter – `struct Biquad`
+
+Every filter in the project is the same **2nd-order IIR (biquad)** structure:
+
+```
+y[n] = b0·x[n] + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2]
+```
+
+* `process()` runs this equation for one sample. That's **5 multiply-accumulate (MAC) operations**.
+* It remembers two past inputs (`x1`, `x2`) and two past outputs (`y1`, `y2`).
+* Only the 5 coefficients change from one filter type to another. They come from the standard **RBJ Audio EQ Cookbook** formulas:
+
+| Function | Filter type | Used for |
+|---|---|---|
+| `lowShelf(fc, gainDb)` | Low-shelf | **The bass EQ**: boosts or cuts everything below fc, leaves the rest |
+| `notch(fc, q)` | Notch | **Hum removal**: removes one narrow frequency |
+| `lowPass(fc)` | Low-pass | Plot meter: measures the bass part |
+| `highPass(fc)` | High-pass | Plot meter: measures the treble part |
+
+### 7. The knob – `readKnobDb()`
+
+```
+analogRead(34): 0 … 4095   →   (raw / 4095 × 2 − 1) × 12   →   −12 … +12 dB
+```
+
+* Knob fully left: −12 dB. Middle: 0 dB (flat). Fully right: +12 dB.
+* The knob is read **once per block** (every 8 ms), not every sample, to save CPU time.
+* The coefficients are recalculated **only when the knob moves more than 0.5 dB**.
+
+### 8. Cleaning the input – `cleanInput()`
+
+1. **DC blocker:** `y = x − x[n−1] + 0.995·y[n−1]` removes the constant offset from the mic.
+2. **10 notch filters** remove 60 Hz mains hum and its harmonics (120, 180, … 600 Hz). Each notch is very narrow (Q = 30), so the music around it is kept.
+
+This runs **before** the EQ. Otherwise a bass boost would also boost the 60 Hz hum, because 60 Hz is a bass frequency.
+
+### 9. Main loop – one block every 8 ms
+
+1. **Read** 128 samples from the mic (`i2s_channel_read`). DMA has already filled them.
+2. **Check the knob.** If it moved, update the bass EQ coefficients.
+3. **For each sample:**
+   * `>> 8` takes the 24-bit sample out of the 32-bit word, and `÷ 8388608` (2²³) scales it to −1.0 … +1.0.
+   * `cleanInput()` removes the DC offset and hum.
+   * `bassEQ.process()` applies the bass EQ.
+   * Multiply by `VOLUME`, then **clip** to ±1.0 (`constrain`) so the value can't overflow.
+   * Convert back to 32-bit and copy the sample into the **left and right** output slots.
+4. **Write** the block to the amp (`i2s_channel_write`). DMA plays it.
+5. **Send to the PC:**
+   * `RECORD_MODE 0`: every 200 ms, print the RMS level of 4 signals for the **Serial Plotter**.
+   * `RECORD_MODE 1`: send the raw audio block (2 sync bytes + 512 bytes) at 921600 baud for `record.py`.
+
+### 10. Proving that only the bass changes (Serial Plotter)
+
+The plotter shows 4 lines:
+
+| Line | Meaning |
+|---|---|
+| `Orig_bass` / `EQ_bass` | Bass level before and after the EQ |
+| `Orig_treble` / `EQ_treble` | Treble level (above 1 kHz) before and after the EQ |
+
+When the knob turns, **the bass lines separate and the treble lines stay together**. That shows the EQ changes only the bass and isn't just a volume control.
+
+### 11. Recording to the PC – `record.py`
+
+* The audio is 16 kHz × 2 channels × 2 bytes = **64 KB/s**, which is too fast for 115200 baud, so record mode uses **921600 baud**.
+* Every block starts with the sync bytes `0xA5 0x5A`, so Python can find where each block begins.
+* Run `python record.py COM3 20` (port, seconds). It saves:
+  * `original.wav`: before the EQ
+  * `equalized.wav`: after the EQ
+  * `compare.wav`: stereo, left = original, right = EQ
+
+### 12. Problems found and fixed
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Loud buzzing in the recordings | 60 Hz mains hum (strongest at 60, 120, 180 Hz), made worse by the bass boost | DC blocker + 10 notch filters before the EQ. The hum dropped to about a tenth of its original level |
+| Mic worked only with the laptop charger plugged in (all zeros on battery) | The INMP441 **L/R pin was not solidly connected to GND**, so the mic switched to the right slot | Wired L/R firmly to GND |
+| "Access is denied" on COM3 | The Arduino Serial Monitor or Plotter was still holding the port | Close the Arduino IDE before running `record.py` |
+| Plotter showed less than a second | The plotter keeps only 50 points | Average each point over 25 blocks (200 ms), giving about 10 s on screen |
+
+### 13. Links to the course theory
+
+* **Sampling:** fs = 16 kHz, Nyquist limit 8 kHz.
+* **I²S:** BCLK, WS (left/right), SD; the mic's L/R pin selects the slot.
+* **DMA:** moves the audio blocks while the CPU runs the filters.
+* **Block processing:** 128-sample buffers, 8 ms deadline, 125 blocks per second.
+* **DSP:** biquad IIR filters, 5 MACs per sample per filter; the ESP32's single-precision FPU handles the float math.
